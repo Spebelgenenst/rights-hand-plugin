@@ -15,7 +15,7 @@ Look at `enabled` and `disabled-worlds`. If you did not change them, `config.yml
 started. The log says which. Correct it and run `/rightshand-server reload`.
 
 **A player cannot use `/rightshand pull`.**
-They need `rightshand.pull` and mod 1.6.0.
+They need `rightshand.pull` and mod 1.6.0 or newer.
 
 **Nothing is red for me.**
 You are an operator or have a bypass permission, so you may build everywhere.

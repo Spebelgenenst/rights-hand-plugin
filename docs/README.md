@@ -13,5 +13,5 @@
 - [Message format](protocol.md): what exactly players are sent
 - [Development](development.md): build and code
 
-These pages describe version 1.1.0. The mod has its
+These pages describe version 1.2.0. The mod has its
 [own documentation](https://github.com/Spebelgenenst/rights-hand/blob/main/docs/README.md).

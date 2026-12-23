@@ -22,6 +22,7 @@ Everything is in `dev.rightshand.plugin`.
 | `Messages` | Writes the [messages](protocol.md) |
 | `Settings` | Reads `config.yml` |
 | `HideFlag` | The flag `rightshand-hide` |
+| `PlayerNames` | Looks up the names of owners and members in the background |
 | `VisitedRegions` | Remembers where players have been, for `regions: visited` |
 | `Surroundings` | The area around a player, so that WorldGuard finds the regions in it quickly |
 

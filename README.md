@@ -9,6 +9,7 @@ plugin, but then it has to ask with `/rg i` and guess the rest. With the plugin:
 - Operators, bypass permissions and permission groups are right.
 - The overlay shows regions before a player has been in them, polygons with their exact outline.
 - The maps and messages show the names of regions.
+- Other players lose their hands exactly where they have no rights.
 - Changes to regions, flags, members and permissions arrive within about a second.
 - The mod sends no commands, and it does not matter which language or texts your server uses.
 - You can [hide single regions](docs/hiding-regions.md), and [switch the mod off](docs/configuration.md#switching-the-mod-off)
@@ -19,12 +20,13 @@ Players without the mod do not notice anything.
 ## Install
 
 1. You need Paper 26.3 or 26.4.1 with [WorldGuard](https://enginehub.org/worldguard) 7, and WorldEdit or FastAsyncWorldEdit.
-2. Download `rights-hand-plugin-1.1.0.jar` from the [releases](https://github.com/Spebelgenenst/rights-hand-plugin/releases),
+2. Download `rights-hand-plugin-1.2.0.jar` from the [releases](https://github.com/Spebelgenenst/rights-hand-plugin/releases),
    put it into the `plugins` folder and restart the server.
-3. Players need the mod Rights Hand, best 1.6.0 or newer. Nobody has to set up anything.
+3. Players need the mod Rights Hand, best 1.7.0 or newer. Nobody has to set up anything.
 
 **By default players see every region around them, also those nobody has visited.** If regions should stay secret, read
-[Hiding regions](docs/hiding-regions.md) first.
+[Hiding regions](docs/hiding-regions.md) first. Players with the mod also get the
+[names of owners and members](docs/protocol.md#what-players-get-to-know), like with `/rg info`.
 
 ## Documentation
 

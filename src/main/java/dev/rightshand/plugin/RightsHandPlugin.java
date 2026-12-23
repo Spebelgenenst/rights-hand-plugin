@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import org.bukkit.command.Command;
@@ -13,6 +14,7 @@ import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.server.PluginDisableEvent;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -22,15 +24,17 @@ import org.bukkit.plugin.java.JavaPlugin;
  * without the mod get nothing. The only thing the mod sends is the wish to get all regions, which needs a permission.
  */
 public final class RightsHandPlugin extends JavaPlugin implements Listener {
-	/** The numbers belong to the formats of {@link Messages}. Mods before 1.6 only know the first one. */
-	private static final String OLD_CHANNEL = "rightshand:v1";
-	private static final String CHANNEL = "rightshand:v2";
+	/** The numbers belong to the formats of {@link Messages}. Mods before 1.6 only know the first one, before 1.7 the first two. */
+	private static final String OLDEST_CHANNEL = "rightshand:v1";
+	private static final String OLD_CHANNEL = "rightshand:v2";
+	private static final String CHANNEL = "rightshand:v3";
 
 	/** WorldGuard does not report changes, so every player is looked at once in this many ticks. */
 	private static final int REFRESH = 20;
 	private static final int LOOK_FOR_MOD = 5;
 
 	private final Map<UUID, Session> sessions = new HashMap<>();
+	private final PlayerNames names = new PlayerNames(this);
 	private final VisitedRegions visited = new VisitedRegions(this);
 	private Settings settings = Settings.OFF;
 	private boolean canHide;
@@ -60,12 +64,14 @@ public final class RightsHandPlugin extends JavaPlugin implements Listener {
 		} catch (IOException | InvalidConfigurationException e) {
 			this.getLogger().severe("Could not read config.yml, so the mod is switched off for everyone: " + e.getMessage());
 		}
-		this.getServer().getMessenger().registerOutgoingPluginChannel(this, OLD_CHANNEL);
-		this.getServer().getMessenger().registerOutgoingPluginChannel(this, CHANNEL);
-		this.getServer().getMessenger().registerIncomingPluginChannel(this, CHANNEL, (channel, player, message) -> {
-			Session session = this.sessions.get(player.getUniqueId());
-			if (session != null && Messages.isPull(message)) session.pull();
-		});
+		for (String channel : List.of(OLDEST_CHANNEL, OLD_CHANNEL, CHANNEL)) this.getServer().getMessenger().registerOutgoingPluginChannel(this, channel);
+		for (String channel : List.of(OLD_CHANNEL, CHANNEL)) {
+			this.getServer().getMessenger().registerIncomingPluginChannel(this, channel, (name, player, message) -> {
+				Session session = this.sessions.get(player.getUniqueId());
+				if (session != null && Messages.isPull(message)) session.pull();
+			});
+		}
+		for (Player player : this.getServer().getOnlinePlayers()) this.names.put(player.getUniqueId(), player.getName());
 		this.getServer().getPluginManager().registerEvents(this, this);
 		this.getServer().getScheduler().runTaskTimer(this, this::tick, 1, 1);
 	}
@@ -94,14 +100,22 @@ public final class RightsHandPlugin extends JavaPlugin implements Listener {
 			}
 			session.tick(this.ticks % REFRESH);
 		}
+		if (this.ticks % REFRESH == 0) this.names.lookUp();
 	}
 
 	/** @return null if the player does not have the mod, which tells the server which messages it understands */
 	private Session start(Player player) {
-		boolean names = player.getListeningPluginChannels().contains(CHANNEL);
-		if (!names && !player.getListeningPluginChannels().contains(OLD_CHANNEL)) return null;
-		Consumer<byte[]> sender = message -> player.sendPluginMessage(this, names ? CHANNEL : OLD_CHANNEL, message);
-		return new Session(player, () -> this.settings, this.visited, sender, names, this.nextSlot++ % REFRESH);
+		Set<String> understood = player.getListeningPluginChannels();
+		String channel = understood.contains(CHANNEL) ? CHANNEL : understood.contains(OLD_CHANNEL) ? OLD_CHANNEL : OLDEST_CHANNEL;
+		if (!understood.contains(channel)) return null;
+		Messages.Format format = channel.equals(CHANNEL) ? new Messages.People(this.names::of) : channel.equals(OLD_CHANNEL) ? Messages.Format.NAMES : null;
+		Consumer<byte[]> sender = message -> player.sendPluginMessage(this, channel, message);
+		return new Session(player, () -> this.settings, this.visited, sender, format, this.nextSlot++ % REFRESH);
+	}
+
+	@EventHandler
+	public void join(PlayerJoinEvent event) {
+		this.names.put(event.getPlayer().getUniqueId(), event.getPlayer().getName());
 	}
 
 	@EventHandler
