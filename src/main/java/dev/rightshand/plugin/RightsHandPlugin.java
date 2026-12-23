@@ -1,8 +1,15 @@
 package dev.rightshand.plugin;
 
+import java.io.File;
+import java.io.IOException;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
+import org.bukkit.command.Command;
+import org.bukkit.command.CommandSender;
+import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
@@ -11,44 +18,65 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 /**
  * Sends the regions around each player to the client mod Rights Hand, and again whenever something changes. Players
- * without the mod get nothing. The mod never sends anything back, so there is nothing a changed client could abuse.
+ * without the mod get nothing. The only thing the mod sends is the wish to get all regions, which needs a permission.
  */
 public final class RightsHandPlugin extends JavaPlugin implements Listener {
-	/** The number belongs to the format of {@link Messages}. */
-	static final String CHANNEL = "rightshand:v1";
+	/** The numbers belong to the formats of {@link Messages}. Mods before 1.6 only know the first one. */
+	private static final String OLD_CHANNEL = "rightshand:v1";
+	private static final String CHANNEL = "rightshand:v2";
 
 	/** WorldGuard does not report changes, so every player is looked at once in this many ticks. */
 	private static final int REFRESH = 20;
 	private static final int LOOK_FOR_MOD = 5;
 
 	private final Map<UUID, Session> sessions = new HashMap<>();
-	private VisitedRegions visited;
+	private final VisitedRegions visited = new VisitedRegions(this);
+	private Settings settings = Settings.OFF;
+	private boolean canHide;
 	private int ticks;
 	private int nextSlot;
 
 	@Override
-	public void onEnable() {
-		this.saveDefaultConfig();
-		String regions = this.getConfig().getString("regions", "nearby");
-		if (regions.equalsIgnoreCase("visited")) {
-			this.visited = new VisitedRegions(this);
-		} else if (!regions.equalsIgnoreCase("nearby")) {
-			// Rather show too little than something the owner wanted to hide
-			this.getLogger().warning("Unknown value for \"regions\" in config.yml: " + regions + ". Using \"visited\".");
-			this.visited = new VisitedRegions(this);
+	public void onLoad() {
+		try {
+			HideFlag.register();
+			this.canHide = true;
+		} catch (IllegalStateException e) {
+			this.getLogger().severe(e.getMessage());
 		}
+	}
+
+	@Override
+	public void onEnable() {
+		if (!this.canHide) {
+			this.getLogger().severe("Without the flag hidden regions would be sent to players, so this plugin does nothing");
+			this.getServer().getPluginManager().disablePlugin(this);
+			return;
+		}
+		this.saveDefaultConfig();
+		try {
+			this.settings = this.read();
+		} catch (IOException | InvalidConfigurationException e) {
+			this.getLogger().severe("Could not read config.yml, so the mod is switched off for everyone: " + e.getMessage());
+		}
+		this.getServer().getMessenger().registerOutgoingPluginChannel(this, OLD_CHANNEL);
 		this.getServer().getMessenger().registerOutgoingPluginChannel(this, CHANNEL);
+		this.getServer().getMessenger().registerIncomingPluginChannel(this, CHANNEL, (channel, player, message) -> {
+			Session session = this.sessions.get(player.getUniqueId());
+			if (session != null && Messages.isPull(message)) session.pull();
+		});
 		this.getServer().getPluginManager().registerEvents(this, this);
 		this.getServer().getScheduler().runTaskTimer(this, this::tick, 1, 1);
 	}
 
 	@Override
 	public void onDisable() {
-		for (UUID id : this.sessions.keySet()) {
-			Player player = this.getServer().getPlayer(id);
-			if (player != null) player.sendPluginMessage(this, CHANNEL, Messages.end());
-		}
+		this.sessions.values().forEach(Session::end);
 		this.sessions.clear();
+	}
+
+	private Settings read() throws IOException, InvalidConfigurationException {
+		return Settings.read(new File(this.getDataFolder(), "config.yml"));
 	}
 
 	private void tick() {
@@ -56,17 +84,51 @@ public final class RightsHandPlugin extends JavaPlugin implements Listener {
 		for (Player player : this.getServer().getOnlinePlayers()) {
 			Session session = this.sessions.get(player.getUniqueId());
 			if (session == null) {
-				// The mod tells the server which messages it understands
-				if (this.ticks % LOOK_FOR_MOD != 0 || !player.getListeningPluginChannels().contains(CHANNEL)) continue;
-				session = new Session(player, this.visited, message -> player.sendPluginMessage(this, CHANNEL, message), this.nextSlot++ % REFRESH);
+				if (this.ticks % LOOK_FOR_MOD != 0) continue;
+				session = this.start(player);
+				if (session == null) continue;
 				this.sessions.put(player.getUniqueId(), session);
 			}
 			session.tick(this.ticks % REFRESH);
 		}
 	}
 
+	/** @return null if the player does not have the mod, which tells the server which messages it understands */
+	private Session start(Player player) {
+		boolean names = player.getListeningPluginChannels().contains(CHANNEL);
+		if (!names && !player.getListeningPluginChannels().contains(OLD_CHANNEL)) return null;
+		Consumer<byte[]> sender = message -> player.sendPluginMessage(this, names ? CHANNEL : OLD_CHANNEL, message);
+		return new Session(player, () -> this.settings, this.visited, sender, names, this.nextSlot++ % REFRESH);
+	}
+
 	@EventHandler
 	public void quit(PlayerQuitEvent event) {
 		this.sessions.remove(event.getPlayer().getUniqueId());
+	}
+
+	/** Not called /rightshand, because that is the command of the mod and would never arrive here. */
+	@Override
+	public boolean onCommand(CommandSender sender, Command command, String label, String[] arguments) {
+		if (arguments.length != 1 || !arguments[0].equalsIgnoreCase("reload")) return false;
+		try {
+			this.saveDefaultConfig();
+			this.settings = this.read();
+		} catch (IOException | InvalidConfigurationException e) {
+			sender.sendMessage("Could not read config.yml, everything stays as it was: " + e.getMessage());
+			return true;
+		}
+		this.sessions.values().forEach(Session::restart);
+		List<String> worlds = this.settings.disabledWorlds();
+		sender.sendMessage(!this.settings.enabled() ? "Reloaded. Rights Hand is off on this server"
+				: worlds.isEmpty() ? "Reloaded. Rights Hand is on in all worlds"
+				: "Reloaded. Rights Hand is off in these worlds: " + String.join(", ", worlds));
+		List<String> unknown = worlds.stream().filter(world -> this.getServer().getWorlds().stream().noneMatch(loaded -> loaded.getName().equalsIgnoreCase(world))).toList();
+		if (!unknown.isEmpty()) sender.sendMessage("There is no world with this name at the moment: " + String.join(", ", unknown));
+		return true;
+	}
+
+	@Override
+	public List<String> onTabComplete(CommandSender sender, Command command, String label, String[] arguments) {
+		return arguments.length == 1 ? List.of("reload") : List.of();
 	}
 }

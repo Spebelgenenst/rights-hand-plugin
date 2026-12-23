@@ -14,22 +14,27 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
  * Writes the messages for the mod, which reads them in its class {@code ServerRegions}. Both have to change together,
- * and then the channel needs a new number so that old and new versions ignore each other.
+ * and then the channel needs a new number so that old and new versions ignore each other. The two formats there are only
+ * differ in the {@link Ids}, and in the messages after {@link #END}, which the old one does not have.
  */
 final class Messages {
-	/** The number of the global region. */
-	static final int GLOBAL = 0;
-
 	private static final int START = 0;
 	private static final int UPDATE = 1;
 	private static final int END = 2;
+	private static final int ALL = 3;
+	private static final int REFUSED = 4;
+	private static final int OFF = 5;
+
+	/** The only thing the mod ever sends: the player wants all regions of the world. */
+	private static final byte[] PULL = {0};
 
 	/** Proxies in between do not like large messages. */
-	private static final int MAX_SIZE = 30_000;
+	static final int MAX_SIZE = 30_000;
 
 	private static final StateFlag[] FLAGS = {Flags.BUILD, Flags.BLOCK_BREAK, Flags.BLOCK_PLACE, Flags.INTERACT, Flags.PASSTHROUGH};
 	/** In the order the mod knows them. */
@@ -38,6 +43,13 @@ final class Messages {
 	private static final int EVERYONE = GROUPS.indexOf(RegionGroup.ALL);
 
 	private Messages() { }
+
+	/** How regions are called: by their name, or by a number in the old format. */
+	interface Ids {
+		Ids NAMES = DataOutputStream::writeUTF;
+
+		void write(DataOutputStream out, String region) throws IOException;
+	}
 
 	private interface Writer {
 		void write(DataOutputStream out) throws IOException;
@@ -69,7 +81,7 @@ final class Messages {
 	 * @param radius  up to this distance from the center every region is known now
 	 * @param changed what {@link #region} returned
 	 */
-	static List<byte[]> update(boolean bypass, int centerX, int centerZ, int radius, List<Integer> removed, List<byte[]> changed) {
+	static List<byte[]> update(boolean bypass, int centerX, int centerZ, int radius, List<String> removed, List<byte[]> changed, Ids ids) {
 		List<List<byte[]>> parts = new ArrayList<>();
 		int size = Integer.MAX_VALUE;
 		for (byte[] region : changed) {
@@ -85,7 +97,7 @@ final class Messages {
 		List<byte[]> messages = new ArrayList<>();
 		for (int i = 0; i < parts.size(); i++) {
 			boolean last = i == parts.size() - 1;
-			List<Integer> gone = i == 0 ? removed : List.of();
+			List<String> gone = i == 0 ? removed : List.of();
 			List<byte[]> regions = parts.get(i);
 			messages.add(write(out -> {
 				out.writeByte(UPDATE);
@@ -95,7 +107,7 @@ final class Messages {
 				out.writeInt(centerZ);
 				out.writeInt(radius);
 				out.writeInt(gone.size());
-				for (int number : gone) out.writeInt(number);
+				for (String region : gone) ids.write(out, region);
 				out.writeInt(regions.size());
 				for (byte[] region : regions) out.write(region);
 			}));
@@ -103,19 +115,63 @@ final class Messages {
 		return messages;
 	}
 
-	/** @param parents the numbers of all ancestors, direct parent first */
-	static byte[] region(int number, ProtectedRegion region, LocalPlayer player, List<Integer> parents) {
+	/** The mod has to do nothing here until the next {@link #start}. */
+	static byte[] off() {
+		return new byte[] {OFF};
+	}
+
+	/** The same for mods that do not know it: a world without regions that never ends, where everything is allowed. */
+	static List<byte[]> oldOff(Ids ids) {
+		return update(true, 0, 0, 100_000_000, List.of(), List.of(openWorld(ids)), ids);
+	}
+
+	/** Whether the player asks for all regions of the world. */
+	static boolean isPull(byte[] message) {
+		return Arrays.equals(message, PULL);
+	}
+
+	/** The player may not have all regions. */
+	static byte[] refused() {
+		return new byte[] {REFUSED};
+	}
+
+	/**
+	 * A part of all regions of the world.
+	 *
+	 * @param regions what {@link #region} returned
+	 */
+	static byte[] all(boolean last, List<byte[]> regions) {
+		return write(out -> {
+			out.writeByte(ALL);
+			out.writeBoolean(last);
+			out.writeInt(regions.size());
+			for (byte[] region : regions) out.write(region);
+		});
+	}
+
+	/** Everything about a region that is not hidden itself. Hidden parents are not mentioned, only what the region inherits from them. */
+	static byte[] region(ProtectedRegion region, LocalPlayer player, Ids ids) {
+		List<ProtectedRegion> parents = new ArrayList<>();
+		List<ProtectedRegion> together = new ArrayList<>(List.of(region));
+		for (ProtectedRegion parent = region.getParent(); parent != null; parent = parent.getParent()) {
+			if (!HideFlag.isHidden(parent)) {
+				parents.add(parent);
+			} else if (parents.isEmpty()) {
+				together.add(parent);
+			}
+			// Otherwise it is part of the visible parent below it
+		}
 		return write(out -> {
 			boolean global = region.getType() == RegionType.GLOBAL;
 			boolean polygon = region.getType() == RegionType.POLYGON;
-			out.writeInt(number);
+			ids.write(out, region.getId());
 			out.writeByte(global ? 2 : polygon ? 1 : 0);
 			out.writeInt(region.getPriority());
-			out.writeByte(share(region.getOwners(), player));
-			out.writeByte(share(region.getMembers(), player));
-			for (StateFlag flag : FLAGS) out.writeByte(value(region, flag));
+			out.writeByte(together.stream().mapToInt(one -> share(one.getOwners(), player)).max().orElse(0));
+			out.writeByte(together.stream().mapToInt(one -> share(one.getMembers(), player)).max().orElse(0));
+			for (StateFlag flag : FLAGS) out.writeByte(together.stream().mapToInt(one -> value(one, flag)).filter(value -> value != 0).findFirst().orElse(0));
 			out.writeInt(parents.size());
-			for (int parent : parents) out.writeInt(parent);
+			for (ProtectedRegion parent : parents) ids.write(out, parent.getId());
 			if (global) return;
 
 			for (BlockVector3 corner : List.of(region.getMinimumPoint(), region.getMaximumPoint())) {
@@ -133,19 +189,19 @@ final class Messages {
 	}
 
 	/** A world without flags: everything outside of regions is free. */
-	static byte[] openWorld() {
-		return emptyWorld(0);
+	static byte[] openWorld(Ids ids) {
+		return emptyWorld(0, ids);
 	}
 
 	/** A world where nobody may do anything. */
-	static byte[] lockedWorld() {
-		return emptyWorld(1 + EVERYONE * 2);
+	static byte[] lockedWorld(Ids ids) {
+		return emptyWorld(1 + EVERYONE * 2, ids);
 	}
 
 	/** @param passthrough the value of the flag */
-	private static byte[] emptyWorld(int passthrough) {
+	private static byte[] emptyWorld(int passthrough, Ids ids) {
 		return write(out -> {
-			out.writeInt(GLOBAL);
+			ids.write(out, ProtectedRegion.GLOBAL_REGION);
 			out.writeByte(2);
 			out.writeInt(0);
 			out.write(new byte[2 + FLAGS.length - 1]);

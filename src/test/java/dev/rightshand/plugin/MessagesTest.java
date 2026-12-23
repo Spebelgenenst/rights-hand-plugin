@@ -2,6 +2,7 @@ package dev.rightshand.plugin;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sk89q.worldedit.math.BlockVector2;
@@ -21,6 +22,7 @@ import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 
 class MessagesTest {
@@ -33,14 +35,21 @@ class MessagesTest {
 				default -> throw new UnsupportedOperationException(method.getName());
 			});
 
+	/** Numbers in the order of the first use, and 7 for the one that is gone. */
+	private static final Messages.Ids OLD_IDS = (out, region) -> out.writeInt(List.of("__global__", "city", "plot", "", "", "", "", "gone").indexOf(region));
+
 	/** The test ServerRegionsTest of the mod reads exactly these bytes. If this has to change, the channel needs a new number. */
-	private static final String FORMAT = "01010000000005fffffffa000000e000000001000000070000000300000000020000000000000000000009000000000000000100000000"
+	private static final String FORMAT = "01010000000005fffffffa000000e0000000010004676f6e6500000003000a5f5f676c6f62616c5f5f0200000000000000000000090000"
+			+ "000000046369747900000000000100060000000000000000fffffff6ffffffc0ffffffec0000001e0000013f000000280004706c6f7401"
+			+ "000000050002000000090000000001000463697479000000000000003c0000000000000009000000460000000900000003000000000000"
+			+ "000000000009000000000000000000000009";
+	private static final String OLD_FORMAT = "01010000000005fffffffa000000e000000001000000070000000300000000020000000000000000000009000000000000000100000000"
 			+ "000100060000000000000000fffffff6ffffffc0ffffffec0000001e0000013f0000002800000002010000000500020000000900000000"
 			+ "0100000001000000000000003c000000000000000900000046000000090000000300000000000000000000000900000000000000000000"
 			+ "0009";
 
 	@Test
-	void format() {
+	void format() throws Exception {
 		ProtectedRegion global = new GlobalProtectedRegion(ProtectedRegion.GLOBAL_REGION);
 		global.setFlag(Flags.PASSTHROUGH, State.DENY);
 		ProtectedRegion city = new ProtectedCuboidRegion("city", BlockVector3.at(-10, -64, -20), BlockVector3.at(30, 319, 40));
@@ -53,15 +62,58 @@ class MessagesTest {
 		plot.getMembers().addGroup("vip");
 		plot.setFlag(Flags.INTERACT, State.DENY);
 
-		List<byte[]> regions = List.of(Messages.region(0, global, PLAYER, List.of()), Messages.region(1, city, PLAYER, List.of()),
-				Messages.region(2, plot, PLAYER, List.of(1)));
-		assertEquals(FORMAT, HexFormat.of().formatHex(Messages.update(false, 5, -6, 224, List.of(7), regions).getFirst()));
+		plot.setParent(city);
+
+		assertEquals(OLD_FORMAT, update(OLD_IDS, global, city, plot));
+		assertEquals(FORMAT, update(Messages.Ids.NAMES, global, city, plot));
+	}
+
+	private static String update(Messages.Ids ids, ProtectedRegion... regions) {
+		List<byte[]> changed = Stream.of(regions).map(region -> Messages.region(region, PLAYER, ids)).toList();
+		return HexFormat.of().formatHex(Messages.update(false, 5, -6, 224, List.of("gone"), changed, ids).getFirst());
+	}
+
+	/** Nothing about a hidden region leaves the server, not even through its children. */
+	@Test
+	void hiddenParents() throws Exception {
+		ProtectedRegion top = cuboid("top");
+		ProtectedRegion secret = cuboid("secret");
+		ProtectedRegion plot = cuboid("plot");
+		ProtectedRegion room = cuboid("room");
+		room.setParent(plot);
+		plot.setParent(secret);
+		secret.setParent(top);
+		secret.setFlag(HideFlag.DEFAULT, true);
+		assertTrue(HideFlag.isHidden(secret) && HideFlag.isHidden(plot) && HideFlag.isHidden(room));
+		assertFalse(HideFlag.isHidden(top));
+
+		plot.setFlag(HideFlag.DEFAULT, false);
+		assertFalse(HideFlag.isHidden(plot) || HideFlag.isHidden(room));
+		secret.getMembers().addPlayer(ID);
+		secret.setFlag(Flags.BUILD, State.DENY);
+		secret.setFlag(Flags.INTERACT, State.DENY);
+		plot.setFlag(Flags.BUILD, State.ALLOW);
+
+		// What it inherits is still right
+		ProtectedRegion expected = cuboid("plot");
+		expected.setParent(top);
+		expected.getMembers().addPlayer(ID);
+		expected.setFlag(Flags.BUILD, State.ALLOW);
+		expected.setFlag(Flags.INTERACT, State.DENY);
+		assertArrayEquals(Messages.region(expected, PLAYER, Messages.Ids.NAMES), Messages.region(plot, PLAYER, Messages.Ids.NAMES));
+		ProtectedRegion expectedRoom = cuboid("room");
+		expectedRoom.setParent(expected);
+		assertArrayEquals(Messages.region(expectedRoom, PLAYER, Messages.Ids.NAMES), Messages.region(room, PLAYER, Messages.Ids.NAMES));
+	}
+
+	private static ProtectedRegion cuboid(String name) {
+		return new ProtectedCuboidRegion(name, BlockVector3.at(1, 2, 3), BlockVector3.at(4, 5, 6));
 	}
 
 	@Test
 	void largeUpdatesAreSplit() {
-		byte[] region = Messages.region(1, new ProtectedCuboidRegion("a", BlockVector3.ZERO, BlockVector3.ONE), PLAYER, List.of());
-		List<byte[]> messages = Messages.update(true, 0, 0, 1, List.of(1, 2), new ArrayList<>(Collections.nCopies(5_000, region)));
+		byte[] region = Messages.region(cuboid("a"), PLAYER, OLD_IDS);
+		List<byte[]> messages = Messages.update(true, 0, 0, 1, List.of("a", "b"), new ArrayList<>(Collections.nCopies(5_000, region)), OLD_IDS);
 		int regions = 0;
 		for (int i = 0; i < messages.size(); i++) {
 			ByteBuffer message = ByteBuffer.wrap(messages.get(i));
@@ -79,11 +131,22 @@ class MessagesTest {
 		assertEquals(5_000, regions);
 	}
 
+	/** The test SeenRegionsTest of the mod reads these bytes. */
+	@Test
+	void allRegions() {
+		ProtectedRegion region = cuboid("a");
+		region.getOwners().addPlayer("Bob");
+		assertEquals("030100000001000161" + "000000000001000000000000000000000000000100000002000000030000000400000005" + "00000006",
+				HexFormat.of().formatHex(Messages.all(true, List.of(Messages.region(region, PLAYER, Messages.Ids.NAMES)))));
+		assertTrue(Messages.isPull(new byte[] {0}));
+		assertFalse(Messages.isPull(new byte[] {0, 0}) || Messages.isPull(new byte[0]));
+	}
+
 	@Test
 	void worldsWithoutRegions() {
 		ProtectedRegion global = new GlobalProtectedRegion(ProtectedRegion.GLOBAL_REGION);
-		assertArrayEquals(Messages.region(0, global, PLAYER, List.of()), Messages.openWorld());
+		assertArrayEquals(Messages.region(global, PLAYER, Messages.Ids.NAMES), Messages.openWorld(Messages.Ids.NAMES));
 		global.setFlag(Flags.PASSTHROUGH, State.DENY);
-		assertArrayEquals(Messages.region(0, global, PLAYER, List.of()), Messages.lockedWorld());
+		assertArrayEquals(Messages.region(global, PLAYER, Messages.Ids.NAMES), Messages.lockedWorld(Messages.Ids.NAMES));
 	}
 }
