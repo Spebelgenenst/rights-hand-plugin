@@ -1,0 +1,43 @@
+plugins {
+	id 'java'
+}
+
+repositories {
+	maven {
+		name = 'PaperMC'
+		url = 'https://repo.papermc.io/repository/maven-public/'
+	}
+	maven {
+		name = 'EngineHub'
+		url = 'https://maven.enginehub.org/repo/'
+	}
+	mavenCentral()
+}
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(25) } }
+
+dependencies {
+	compileOnly "io.papermc.paper:paper-api:${project.paper}"
+	compileOnly "com.sk89q.worldguard:worldguard-bukkit:${project.worldguard}"
+
+	testImplementation "io.papermc.paper:paper-api:${project.paper}"
+	testImplementation "com.sk89q.worldguard:worldguard-bukkit:${project.worldguard}"
+	testImplementation platform('org.junit:junit-bom:5.13.4')
+	testImplementation 'org.junit.jupiter:junit-jupiter'
+	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+processResources {
+	def version = project.version
+	inputs.property 'version', version
+	filesMatching('plugin.yml') { expand 'version': version }
+}
+
+tasks.withType(JavaCompile).configureEach {
+	it.options.release = 25
+	it.options.encoding = 'UTF-8'
+}
+
+test { useJUnitPlatform() }
+
+jar { from('LICENSE') }

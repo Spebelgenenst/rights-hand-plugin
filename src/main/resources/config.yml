@@ -1,0 +1,9 @@
+# Which WorldGuard regions players with the Rights Hand mod can see in its overlay.
+#
+#   nearby   Every region around the player, also those nobody has visited yet.
+#            Players can find hidden regions this way.
+#   visited  Only regions the player has been in.
+#
+# The mod never gets the names of regions, owners or members, only borders and whether
+# the player is one of them. Restart the server after a change.
+regions: nearby

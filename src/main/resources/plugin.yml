@@ -1,0 +1,6 @@
+name: RightsHand
+version: "${version}"
+main: dev.rightshand.plugin.RightsHandPlugin
+api-version: "26.3"
+depend: [WorldGuard]
+description: Tells the client mod Rights Hand where each player may build
