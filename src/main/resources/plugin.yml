@@ -4,3 +4,18 @@ main: dev.rightshand.plugin.RightsHandPlugin
 api-version: "26.3"
 depend: [WorldGuard]
 description: Tells the client mod Rights Hand where each player may build
+commands:
+  rightshand-server:
+    description: Reads the config.yml of Rights Hand again
+    usage: /<command> reload
+    permission: rightshand.reload
+permissions:
+  rightshand.pull:
+    description: Allows /rightshand pull, which fetches all regions of the world, and seeing regions nobody has visited yet
+    default: op
+  rightshand.bypass:
+    description: The mod also works where the config.yml switched it off
+    default: op
+  rightshand.reload:
+    description: Allows /rightshand-server reload
+    default: op

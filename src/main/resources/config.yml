@@ -1,9 +1,20 @@
-# Which WorldGuard regions players with the Rights Hand mod can see in its overlay.
+# After a change run /rightshand-server reload.
+
+# Whether the mod Rights Hand may do anything on this server. With false it shows no overlay, no regions on maps, does
+# not hide the hand where rights are missing and sends no commands. In a network each server has its own file.
+# Players with the permission rightshand.bypass can still use it.
+enabled: true
+
+# The same for single worlds, for example [pvp, lobby].
+disabled-worlds: []
+
+# Which WorldGuard regions players with the mod can see in its overlay and on their maps.
 #
 #   nearby   Every region around the player, also those nobody has visited yet.
-#            Players can find hidden regions this way.
-#   visited  Only regions the player has been in.
+#            Players can find secret regions this way.
+#   visited  Only regions the player has been in. Players with the permission rightshand.pull
+#            still see all of them.
 #
-# The mod never gets the names of regions, owners or members, only borders and whether
-# the player is one of them. Restart the server after a change.
+# To keep a single region secret, use the flag: /rg flag <region> rightshand-hide true
+# The mod gets the names of regions, but never those of owners or members.
 regions: nearby

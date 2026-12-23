@@ -10,14 +10,17 @@ import com.sk89q.worldguard.protection.managers.RegionManager;
 import com.sk89q.worldguard.protection.regions.ProtectedCuboidRegion;
 import com.sk89q.worldguard.protection.regions.ProtectedRegion;
 import com.sk89q.worldguard.protection.regions.RegionQuery.QueryOption;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
@@ -26,43 +29,112 @@ import org.bukkit.entity.Player;
 final class Session {
 	/** Regions are sent this much further than the player can see, and again after walking half of it. */
 	private static final int MARGIN = 64;
+	/** LuckPerms and others can give it to players. */
+	private static final String PULL_PERMISSION = "rightshand.pull";
+	private static final String BYPASS_PERMISSION = "rightshand.bypass";
+
 	private final Player player;
 	private final LocalPlayer guarded;
-	/** Null if the player may see every region. */
+	private final Supplier<Settings> settings;
 	private final VisitedRegions visited;
 	private final Consumer<byte[]> sender;
+	/** Whether the mod knows the new format. */
+	private final boolean names;
+	private final Messages.Ids ids;
 	private final int slot;
 
+	/** Null until something was sent. */
 	private World world;
 	private int centerX;
 	private int centerZ;
 	private int radius;
+	/** Whether the mod was told to do nothing. */
+	private boolean off;
 	private boolean bypass;
 	private long lastBlock;
-	/** Numbers instead of the names of the regions. */
+	/** Instead of the names of the regions, for the old format. */
 	private final Map<String, Integer> numbers = new HashMap<>();
-	/** What the player knows about each region, by number. */
-	private final Map<Integer, byte[]> known = new HashMap<>();
+	/** What the player knows about each region, by name. */
+	private final Map<String, byte[]> known = new HashMap<>();
+	/** What is left to send if the player asked for all regions, or null. */
+	private Queue<ProtectedRegion> pulling;
 
 	/** @param slot in which tick to look for changes, so that not every player is looked at in the same one */
-	Session(Player player, VisitedRegions visited, Consumer<byte[]> sender, int slot) {
+	Session(Player player, Supplier<Settings> settings, VisitedRegions visited, Consumer<byte[]> sender, boolean names, int slot) {
 		this.player = player;
 		this.guarded = WorldGuardPlugin.inst().wrapPlayer(player);
+		this.settings = settings;
 		this.visited = visited;
 		this.sender = sender;
+		this.names = names;
+		this.ids = names ? Messages.Ids.NAMES : (out, region) -> out.writeInt(this.number(region));
 		this.slot = slot;
 	}
 
 	void tick(int tick) {
 		Location place = this.player.getLocation();
 		boolean entered = place.getWorld() != this.world;
+		if (entered || tick == this.slot) {
+			boolean off = this.settings.get().isOff(place.getWorld().getName()) && !this.player.hasPermission(BYPASS_PERMISSION);
+			if (off && (entered || !this.off)) this.switchOff(place.getWorld());
+			entered |= this.off && !off;
+			this.off = off;
+		}
+		if (this.off) return;
 		boolean moved = entered || Math.abs(place.getBlockX() - this.centerX) > MARGIN / 2 || Math.abs(place.getBlockZ() - this.centerZ) > MARGIN / 2;
 		if (moved || tick == this.slot || this.visitsNew(place)) this.update(place, entered, moved);
+		if (this.pulling != null) this.sendPulled();
+	}
+
+	/** Sends everything again. */
+	void restart() {
+		this.world = null;
+	}
+
+	/** The plugin stops, the mod has to help itself. If it was switched off, it stays that way. */
+	void end() {
+		if (!this.off) this.sender.accept(Messages.end());
+	}
+
+	private void switchOff(World world) {
+		this.world = world;
+		this.pulling = null;
+		this.known.clear();
+		if (this.names) {
+			this.sender.accept(Messages.off());
+		} else {
+			this.sender.accept(Messages.start());
+			Messages.oldOff(this.ids).forEach(this.sender);
+		}
+	}
+
+	/** The player asks for all regions of the world. */
+	void pull() {
+		if (this.pulling != null || this.world == null || this.off) return;
+		if (!this.player.hasPermission(PULL_PERMISSION)) {
+			this.sender.accept(Messages.refused());
+			return;
+		}
+		RegionManager manager = manager(this.world);
+		this.pulling = new ArrayDeque<>();
+		if (manager == null) return;
+		for (ProtectedRegion region : manager.getRegions().values()) if (!HideFlag.isHidden(region)) this.pulling.add(region);
+	}
+
+	/** One message per tick, so that worlds with many regions do not slow down the server. */
+	private void sendPulled() {
+		List<byte[]> regions = new ArrayList<>();
+		for (int size = 0; size < Messages.MAX_SIZE && !this.pulling.isEmpty(); size += regions.getLast().length) {
+			regions.add(Messages.region(this.pulling.remove(), this.guarded, this.ids));
+		}
+		boolean last = this.pulling.isEmpty();
+		if (last) this.pulling = null;
+		this.sender.accept(Messages.all(last, regions));
 	}
 
 	/** Whether the player just entered a region for the first time. */
 	private boolean visitsNew(Location place) {
-		if (this.visited == null || place.toBlockKey() == this.lastBlock) return false;
+		if (!this.settings.get().onlyVisited() || place.toBlockKey() == this.lastBlock) return false;
 		this.lastBlock = place.toBlockKey();
 		RegionManager manager = manager(place.getWorld());
 		return manager != null && this.visited.visit(this.player, place, manager);
@@ -73,6 +145,7 @@ final class Session {
 			this.world = place.getWorld();
 			this.numbers.clear();
 			this.known.clear();
+			this.pulling = null;
 			this.sender.accept(Messages.start());
 		}
 		if (moved) {
@@ -87,52 +160,46 @@ final class Session {
 		RegionManager manager = manager(this.world);
 		boolean bypass = !platform.getGlobalStateManager().get(world).useRegions || platform.getSessionManager().hasBypass(this.guarded, world);
 
-		Map<Integer, byte[]> now = new HashMap<>();
+		Map<String, byte[]> now = new HashMap<>();
 		if (manager == null) {
 			// WorldGuard protects everything if it could not load the regions
-			now.put(Messages.GLOBAL, Messages.lockedWorld());
+			now.put(ProtectedRegion.GLOBAL_REGION, Messages.lockedWorld(this.ids));
 		} else {
 			ProtectedRegion global = manager.getRegion(ProtectedRegion.GLOBAL_REGION);
-			now.put(Messages.GLOBAL, global == null ? Messages.openWorld() : this.describe(global));
-			if (this.visited != null) this.visited.visit(this.player, place, manager);
-			for (ProtectedRegion region : this.near(manager)) now.put(this.number(region), this.describe(region));
+			now.put(ProtectedRegion.GLOBAL_REGION, global == null || HideFlag.isHidden(global) ? Messages.openWorld(this.ids) : Messages.region(global, this.guarded, this.ids));
+			if (this.settings.get().onlyVisited()) this.visited.visit(this.player, place, manager);
+			for (ProtectedRegion region : this.near(manager)) now.put(region.getId(), Messages.region(region, this.guarded, this.ids));
 		}
 
-		List<Integer> removed = new ArrayList<>();
-		for (Integer number : this.known.keySet()) if (!now.containsKey(number)) removed.add(number);
+		List<String> removed = new ArrayList<>();
+		for (String name : this.known.keySet()) if (!now.containsKey(name)) removed.add(name);
 		List<byte[]> changed = new ArrayList<>();
-		now.forEach((number, region) -> {
-			if (!Arrays.equals(region, this.known.get(number))) changed.add(region);
+		now.forEach((name, region) -> {
+			if (!Arrays.equals(region, this.known.get(name))) changed.add(region);
 		});
 		if (!moved && bypass == this.bypass && removed.isEmpty() && changed.isEmpty()) return;
 
-		Messages.update(bypass, this.centerX, this.centerZ, this.radius, removed, changed).forEach(this.sender);
+		Messages.update(bypass, this.centerX, this.centerZ, this.radius, removed, changed, this.ids).forEach(this.sender);
 		this.bypass = bypass;
 		this.known.clear();
 		this.known.putAll(now);
 	}
 
-	/** The regions around the player with all their parents, which can be somewhere else. */
+	/** The regions around the player with all their parents, which can be somewhere else. Never hidden ones. */
 	private Set<ProtectedRegion> near(RegionManager manager) {
 		ProtectedRegion around = new Surroundings(this.centerX, this.centerZ, this.radius);
-		Set<String> visited = this.visited == null ? null : this.visited.of(this.player);
+		Set<String> visited = !this.settings.get().onlyVisited() || this.player.hasPermission(PULL_PERMISSION) ? null : this.visited.of(this.player);
 		Set<ProtectedRegion> near = new LinkedHashSet<>();
 		for (ProtectedRegion region : manager.getApplicableRegions(around, QueryOption.NONE)) {
-			if (visited != null && !visited.contains(region.getId())) continue;
-			for (ProtectedRegion current = region; current != null; current = current.getParent()) near.add(current);
+			if (HideFlag.isHidden(region) || visited != null && !visited.contains(region.getId())) continue;
+			for (ProtectedRegion current = region; current != null; current = current.getParent()) if (!HideFlag.isHidden(current)) near.add(current);
 		}
 		return near;
 	}
 
-	private byte[] describe(ProtectedRegion region) {
-		List<Integer> parents = new ArrayList<>();
-		for (ProtectedRegion parent = region.getParent(); parent != null; parent = parent.getParent()) parents.add(this.number(parent));
-		return Messages.region(this.number(region), region, this.guarded, parents);
-	}
-
-	private int number(ProtectedRegion region) {
-		if (region.getId().equals(ProtectedRegion.GLOBAL_REGION)) return Messages.GLOBAL;
-		return this.numbers.computeIfAbsent(region.getId(), id -> this.numbers.size() + 1);
+	private int number(String region) {
+		if (region.equals(ProtectedRegion.GLOBAL_REGION)) return 0;
+		return this.numbers.computeIfAbsent(region, name -> this.numbers.size() + 1);
 	}
 
 	private static RegionManager manager(World world) {
