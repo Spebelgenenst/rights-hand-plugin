@@ -7,7 +7,7 @@
 | Server | Paper 26.3 or 26.4.1 |
 | [WorldGuard](https://enginehub.org/worldguard) | version 7 |
 | WorldEdit or FastAsyncWorldEdit | WorldGuard needs one of them anyway |
-| Players | the mod [Rights Hand](https://github.com/Spebelgenenst/rights-hand/releases), best 1.6.0 or newer |
+| Players | the mod [Rights Hand](https://github.com/Spebelgenenst/rights-hand/releases), best 1.7.0 or newer |
 
 ## Install
 
@@ -34,10 +34,14 @@ As an operator you may build everywhere, so no region is red for you and your ha
 Replace the jar and restart the server. A `config.yml` from version 1.0.0 still works. It does not have `enabled` and
 `disabled-worlds` yet, just add them if you need them.
 
+**Since 1.2.0 players with mod 1.7.0 or newer also get the names of owners and members**, even if they may not use `/rg info`. A
+`config.yml` from before still has a comment that says otherwise.
+
 ## Versions of the mod
 
-| Mod | What works with plugin 1.1.0 |
+| Mod | What works with plugin 1.2.0 |
 |---|---|
-| 1.6.0 | Everything |
-| 1.5.0 | Everything except region names and `/rightshand pull` |
+| 1.7.0 | Everything |
+| 1.6.0 | Everything except hiding the hands of other players |
+| 1.5.0 | The same, and no region names and no `/rightshand pull` |
 | 1.4.1 | The mod does not know the plugin and uses `/rg i` |

@@ -32,6 +32,9 @@ regions: nearby
 With `visited` the plugin remembers in the save file of each player which regions they have been in, up to 1,000 per world.
 Players with the permission [`rightshand.pull`](permissions.md) see all regions anyway.
 
+Whichever regions players get to see, they also get the [names of their owners and
+members](protocol.md#what-players-get-to-know).
+
 To hide only some regions, keep `nearby` and use the [flag](hiding-regions.md).
 
 ## Switching the mod off

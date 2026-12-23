@@ -16,5 +16,5 @@ disabled-worlds: []
 #            still see all of them.
 #
 # To keep a single region secret, use the flag: /rg flag <region> rightshand-hide true
-# The mod gets the names of regions, but never those of owners or members.
+# The mod gets the names of regions, and like with /rg info those of their owners and members.
 regions: nearby

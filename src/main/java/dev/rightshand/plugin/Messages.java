@@ -16,12 +16,17 @@ import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.UUID;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 /**
  * Writes the messages for the mod, which reads them in its class {@code ServerRegions}. Both have to change together,
- * and then the channel needs a new number so that old and new versions ignore each other. The two formats there are only
- * differ in the {@link Ids}, and in the messages after {@link #END}, which the old one does not have.
+ * and then the channel needs a new number so that old and new versions ignore each other. The three formats there are only
+ * differ in the {@link Format}, and in the messages after {@link #END}, which the oldest one does not have.
  */
 final class Messages {
 	private static final int START = 0;
@@ -37,19 +42,54 @@ final class Messages {
 	/** Proxies in between do not like large messages. */
 	static final int MAX_SIZE = 30_000;
 
+	/** Who may build everywhere. */
+	static final int NOBODY = 0;
+	static final int THIS_PLAYER = 1;
+	static final int EVERYBODY = 2;
+
 	private static final StateFlag[] FLAGS = {Flags.BUILD, Flags.BLOCK_BREAK, Flags.BLOCK_PLACE, Flags.INTERACT, Flags.PASSTHROUGH};
 	/** In the order the mod knows them. */
 	private static final List<RegionGroup> GROUPS = List.of(RegionGroup.MEMBERS, RegionGroup.OWNERS, RegionGroup.NON_MEMBERS,
 			RegionGroup.NON_OWNERS, RegionGroup.ALL, RegionGroup.NONE);
-	private static final int EVERYONE = GROUPS.indexOf(RegionGroup.ALL);
+	private static final int ALL_GROUPS = GROUPS.indexOf(RegionGroup.ALL);
 
 	private Messages() { }
 
-	/** How regions are called: by their name, or by a number in the old format. */
-	interface Ids {
-		Ids NAMES = DataOutputStream::writeUTF;
+	/** What the versions of the mod understand. */
+	interface Format {
+		/** Without the names of owners and members. */
+		Format NAMES = DataOutputStream::writeUTF;
 
+		/** How regions are called: by their name, or by a number in the oldest format. */
 		void write(DataOutputStream out, String region) throws IOException;
+
+		/** Whether it tells who the owners and members are. */
+		default boolean hasPeople() {
+			return false;
+		}
+
+		/** @return null if the name of the player is not known */
+		default String name(UUID player) {
+			return null;
+		}
+	}
+
+	/** The newest format. */
+	record People(Function<UUID, String> names) implements Format {
+		@Override
+		public void write(DataOutputStream out, String region) throws IOException {
+			out.writeUTF(region);
+		}
+
+		@Override
+		public boolean hasPeople() {
+			return true;
+		}
+
+		@Override
+		public String name(UUID player) {
+			return this.names.apply(player);
+		}
 	}
 
 	private interface Writer {
@@ -79,10 +119,11 @@ final class Messages {
 	/**
 	 * What is new, in as many messages as needed. The mod uses them together once the last one is there.
 	 *
+	 * @param free    who may build everywhere, the older formats only tell whether this player may
 	 * @param radius  up to this distance from the center every region is known now
 	 * @param changed what {@link #region} returned
 	 */
-	static List<byte[]> update(boolean bypass, int centerX, int centerZ, int radius, List<String> removed, List<byte[]> changed, Ids ids) {
+	static List<byte[]> update(int free, int centerX, int centerZ, int radius, List<String> removed, List<byte[]> changed, Format format) {
 		List<List<byte[]>> parts = new ArrayList<>();
 		int size = Integer.MAX_VALUE;
 		for (byte[] region : changed) {
@@ -103,12 +144,16 @@ final class Messages {
 			messages.add(write(out -> {
 				out.writeByte(UPDATE);
 				out.writeBoolean(last);
-				out.writeBoolean(bypass);
+				if (format.hasPeople()) {
+					out.writeByte(free);
+				} else {
+					out.writeBoolean(free != NOBODY);
+				}
 				out.writeInt(centerX);
 				out.writeInt(centerZ);
 				out.writeInt(radius);
 				out.writeInt(gone.size());
-				for (String region : gone) ids.write(out, region);
+				for (String region : gone) format.write(out, region);
 				out.writeInt(regions.size());
 				for (byte[] region : regions) out.write(region);
 			}));
@@ -122,8 +167,8 @@ final class Messages {
 	}
 
 	/** The same for mods that do not know it: a world without regions that never ends, where everything is allowed. */
-	static List<byte[]> oldOff(Ids ids) {
-		return update(true, 0, 0, 100_000_000, List.of(), List.of(openWorld(ids)), ids);
+	static List<byte[]> oldOff(Format format) {
+		return update(EVERYBODY, 0, 0, 100_000_000, List.of(), List.of(openWorld(format)), format);
 	}
 
 	/** Whether the player asks for all regions of the world. */
@@ -151,8 +196,8 @@ final class Messages {
 	}
 
 	/** The same for a player who may know about every region that is not hidden. */
-	static byte[] region(ProtectedRegion region, LocalPlayer player, Ids ids) {
-		return region(region, player, ids, parent -> !HideFlag.isHidden(parent));
+	static byte[] region(ProtectedRegion region, LocalPlayer player, Format format) {
+		return region(region, player, format, parent -> !HideFlag.isHidden(parent));
 	}
 
 	/**
@@ -160,7 +205,7 @@ final class Messages {
 	 *
 	 * @param visible whether the player may know about a parent
 	 */
-	static byte[] region(ProtectedRegion region, LocalPlayer player, Ids ids, Predicate<ProtectedRegion> visible) {
+	static byte[] region(ProtectedRegion region, LocalPlayer player, Format format, Predicate<ProtectedRegion> visible) {
 		List<ProtectedRegion> parents = new ArrayList<>();
 		List<ProtectedRegion> together = new ArrayList<>(List.of(region));
 		for (ProtectedRegion parent = region.getParent(); parent != null; parent = parent.getParent()) {
@@ -174,14 +219,14 @@ final class Messages {
 		return write(out -> {
 			boolean global = region.getType() == RegionType.GLOBAL;
 			boolean polygon = region.getType() == RegionType.POLYGON;
-			ids.write(out, region.getId());
+			format.write(out, region.getId());
 			out.writeByte(global ? 2 : polygon ? 1 : 0);
 			out.writeInt(region.getPriority());
-			out.writeByte(together.stream().mapToInt(one -> share(one.getOwners(), player)).max().orElse(0));
-			out.writeByte(together.stream().mapToInt(one -> share(one.getMembers(), player)).max().orElse(0));
+			writePeople(out, together.stream().map(ProtectedRegion::getOwners).toList(), player, format);
+			writePeople(out, together.stream().map(ProtectedRegion::getMembers).toList(), player, format);
 			for (StateFlag flag : FLAGS) out.writeByte(together.stream().mapToInt(one -> value(one, flag)).filter(value -> value != 0).findFirst().orElse(0));
 			out.writeInt(parents.size());
-			for (ProtectedRegion parent : parents) ids.write(out, parent.getId());
+			for (ProtectedRegion parent : parents) format.write(out, parent.getId());
 			if (global) return;
 
 			for (BlockVector3 corner : List.of(region.getMinimumPoint(), region.getMaximumPoint())) {
@@ -199,28 +244,45 @@ final class Messages {
 	}
 
 	/** A world without flags: everything outside of regions is free. */
-	static byte[] openWorld(Ids ids) {
-		return emptyWorld(0, ids);
+	static byte[] openWorld(Format format) {
+		return emptyWorld(0, format);
 	}
 
 	/** A world where nobody may do anything. */
-	static byte[] lockedWorld(Ids ids) {
-		return emptyWorld(1 + EVERYONE * 2, ids);
+	static byte[] lockedWorld(Format format) {
+		return emptyWorld(1 + ALL_GROUPS * 2, format);
 	}
 
 	/** @param passthrough the value of the flag */
-	private static byte[] emptyWorld(int passthrough, Ids ids) {
+	private static byte[] emptyWorld(int passthrough, Format format) {
 		return write(out -> {
-			ids.write(out, ProtectedRegion.GLOBAL_REGION);
+			format.write(out, ProtectedRegion.GLOBAL_REGION);
 			out.writeByte(2);
 			out.writeInt(0);
-			out.write(new byte[2 + FLAGS.length - 1]);
+			writePeople(out, List.of(), null, format);
+			writePeople(out, List.of(), null, format);
+			out.write(new byte[FLAGS.length - 1]);
 			out.writeByte(passthrough);
 			out.writeInt(0);
 		});
 	}
 
-	/** Not who the owners or members are, only whether there are any (1) and whether the player is one (2). */
+	private static void writePeople(DataOutputStream out, List<DefaultDomain> domains, LocalPlayer player, Format format) throws IOException {
+		out.writeByte(domains.stream().mapToInt(domain -> share(domain, player)).max().orElse(0));
+		if (!format.hasPeople()) return;
+		// Which groups there are is not told, only that the names are not all
+		out.writeBoolean(domains.stream().anyMatch(domain -> !domain.getGroups().isEmpty()));
+		// Always in the same order, because only changes are sent
+		Set<String> names = new TreeSet<>();
+		for (DefaultDomain domain : domains) {
+			names.addAll(domain.getPlayers());
+			for (UUID id : domain.getUniqueIds()) names.add(Objects.requireNonNullElseGet(format.name(id), id::toString));
+		}
+		out.writeInt(names.size());
+		for (String name : names) out.writeUTF(name);
+	}
+
+	/** Whether there are any owners or members (1) and whether the player is one (2). */
 	private static int share(DefaultDomain domain, LocalPlayer player) {
 		return domain.contains(player) ? 2 : domain.size() > 0 ? 1 : 0;
 	}
