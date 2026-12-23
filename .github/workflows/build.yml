@@ -1,0 +1,74 @@
+# Builds the jar and runs the unit tests. Published releases get the jar attached.
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Compare the tag with the version
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=$(sed -n 's/^version=//p' gradle.properties)
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::The tag is $TAG, but gradle.properties has version $version"
+            exit 1
+          fi
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+
+      # The jar is compiled against 26.3 and also for 26.4.1
+      - name: Check against 26.4.1
+        run: ./gradlew test -Ppaper=26.4.1.build.84-alpha
+
+      - name: Build and test
+        run: ./gradlew build
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rights-hand-plugin
+          path: build/libs/*.jar
+          if-no-files-found: error
+
+  release:
+    name: Attach the jar to the release
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: jars
+          merge-multiple: true
+
+      # A jar with the same name is replaced
+      - name: Attach the jar
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" jars/*.jar --clobber

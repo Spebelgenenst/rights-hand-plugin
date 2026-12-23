@@ -11,6 +11,17 @@ Needs Java 25. The jar ends up in `build/libs/`.
 
 The build also runs the unit tests.
 
+GitHub does the same for every pull request and for `main`. The jar is at the bottom of the run in the "Actions" tab.
+
+## Release
+
+1. Set `version` in `gradle.properties` and merge it.
+2. Publish a release with a tag of the same version, like `v1.2.3`, and without files.
+3. After a few minutes GitHub attaches the jar, but only if all unit tests pass and the tag fits the version.
+
+If something fails, the release stays without files. Fix it, then delete the release and its tag and publish it again. The game
+tests of the mod do not run on GitHub.
+
 ## Code
 
 Everything is in `dev.rightshand.plugin`.
