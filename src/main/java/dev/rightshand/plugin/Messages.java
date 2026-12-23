@@ -16,6 +16,7 @@ import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.function.Predicate;
 
 /**
  * Writes the messages for the mod, which reads them in its class {@code ServerRegions}. Both have to change together,
@@ -149,12 +150,21 @@ final class Messages {
 		});
 	}
 
-	/** Everything about a region that is not hidden itself. Hidden parents are not mentioned, only what the region inherits from them. */
+	/** The same for a player who may know about every region that is not hidden. */
 	static byte[] region(ProtectedRegion region, LocalPlayer player, Ids ids) {
+		return region(region, player, ids, parent -> !HideFlag.isHidden(parent));
+	}
+
+	/**
+	 * Everything about a region the player may know about. Other parents are not mentioned, only what the region inherits from them.
+	 *
+	 * @param visible whether the player may know about a parent
+	 */
+	static byte[] region(ProtectedRegion region, LocalPlayer player, Ids ids, Predicate<ProtectedRegion> visible) {
 		List<ProtectedRegion> parents = new ArrayList<>();
 		List<ProtectedRegion> together = new ArrayList<>(List.of(region));
 		for (ProtectedRegion parent = region.getParent(); parent != null; parent = parent.getParent()) {
-			if (!HideFlag.isHidden(parent)) {
+			if (visible.test(parent)) {
 				parents.add(parent);
 			} else if (parents.isEmpty()) {
 				together.add(parent);

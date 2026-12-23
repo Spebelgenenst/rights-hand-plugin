@@ -14,6 +14,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.server.PluginDisableEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 
 /**
@@ -69,8 +70,10 @@ public final class RightsHandPlugin extends JavaPlugin implements Listener {
 		this.getServer().getScheduler().runTaskTimer(this, this::tick, 1, 1);
 	}
 
-	@Override
-	public void onDisable() {
+	/** Not in onDisable, because the server does not let a plugin send anything anymore by then. */
+	@EventHandler
+	public void disable(PluginDisableEvent event) {
+		if (event.getPlugin() != this) return;
 		this.sessions.values().forEach(Session::end);
 		this.sessions.clear();
 	}
