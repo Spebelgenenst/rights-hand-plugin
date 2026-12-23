@@ -17,6 +17,7 @@ import com.sk89q.worldguard.protection.regions.ProtectedPolygonalRegion;
 import com.sk89q.worldguard.protection.regions.ProtectedRegion;
 import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HexFormat;
@@ -104,6 +105,30 @@ class MessagesTest {
 		ProtectedRegion expectedRoom = cuboid("room");
 		expectedRoom.setParent(expected);
 		assertArrayEquals(Messages.region(expectedRoom, PLAYER, Messages.Ids.NAMES), Messages.region(room, PLAYER, Messages.Ids.NAMES));
+	}
+
+	/** With "regions: visited" the same goes for parents the player has not been in. */
+	@Test
+	void unvisitedParents() throws Exception {
+		ProtectedRegion top = cuboid("top");
+		ProtectedRegion city = cuboid("city");
+		ProtectedRegion plot = cuboid("plot");
+		plot.setParent(city);
+		city.setParent(top);
+		city.getMembers().addPlayer(ID);
+		city.setFlag(Flags.INTERACT, State.DENY);
+
+		ProtectedRegion expected = cuboid("plot");
+		expected.setParent(top);
+		expected.getMembers().addPlayer(ID);
+		expected.setFlag(Flags.INTERACT, State.DENY);
+		byte[] before = Messages.region(plot, PLAYER, Messages.Ids.NAMES, parent -> !parent.getId().equals("city"));
+		assertArrayEquals(Messages.region(expected, PLAYER, Messages.Ids.NAMES), before);
+		assertFalse(new String(before, StandardCharsets.ISO_8859_1).contains("city"));
+
+		// Mentioned as soon as the player was there
+		byte[] after = Messages.region(plot, PLAYER, Messages.Ids.NAMES, parent -> true);
+		assertTrue(new String(after, StandardCharsets.ISO_8859_1).contains("city"));
 	}
 
 	private static ProtectedRegion cuboid(String name) {

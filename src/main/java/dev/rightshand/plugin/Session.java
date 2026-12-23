@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import org.bukkit.Location;
 import org.bukkit.World;
@@ -168,7 +169,8 @@ final class Session {
 			ProtectedRegion global = manager.getRegion(ProtectedRegion.GLOBAL_REGION);
 			now.put(ProtectedRegion.GLOBAL_REGION, global == null || HideFlag.isHidden(global) ? Messages.openWorld(this.ids) : Messages.region(global, this.guarded, this.ids));
 			if (this.settings.get().onlyVisited()) this.visited.visit(this.player, place, manager);
-			for (ProtectedRegion region : this.near(manager)) now.put(region.getId(), Messages.region(region, this.guarded, this.ids));
+			Predicate<ProtectedRegion> visible = this.visible();
+			for (ProtectedRegion region : this.near(manager, visible)) now.put(region.getId(), Messages.region(region, this.guarded, this.ids, visible));
 		}
 
 		List<String> removed = new ArrayList<>();
@@ -185,14 +187,20 @@ final class Session {
 		this.known.putAll(now);
 	}
 
-	/** The regions around the player with all their parents, which can be somewhere else. Never hidden ones. */
-	private Set<ProtectedRegion> near(RegionManager manager) {
+	/** Which regions the player may know about: never hidden ones, and depending on the settings only those they have been in. */
+	private Predicate<ProtectedRegion> visible() {
+		if (!this.settings.get().onlyVisited() || this.player.hasPermission(PULL_PERMISSION)) return region -> !HideFlag.isHidden(region);
+		Set<String> visited = this.visited.of(this.player);
+		return region -> visited.contains(region.getId()) && !HideFlag.isHidden(region);
+	}
+
+	/** The regions around the player with all their parents, which can be somewhere else. Only visible ones. */
+	private Set<ProtectedRegion> near(RegionManager manager, Predicate<ProtectedRegion> visible) {
 		ProtectedRegion around = new Surroundings(this.centerX, this.centerZ, this.radius);
-		Set<String> visited = !this.settings.get().onlyVisited() || this.player.hasPermission(PULL_PERMISSION) ? null : this.visited.of(this.player);
 		Set<ProtectedRegion> near = new LinkedHashSet<>();
 		for (ProtectedRegion region : manager.getApplicableRegions(around, QueryOption.NONE)) {
-			if (HideFlag.isHidden(region) || visited != null && !visited.contains(region.getId())) continue;
-			for (ProtectedRegion current = region; current != null; current = current.getParent()) if (!HideFlag.isHidden(current)) near.add(current);
+			if (!visible.test(region)) continue;
+			for (ProtectedRegion current = region; current != null; current = current.getParent()) if (visible.test(current)) near.add(current);
 		}
 		return near;
 	}
